@@ -2,5 +2,8 @@
 telethon>=1.34
 openai>=1.40
 python-dotenv>=1.0
-# Optional (only needed for TELEGRAM_MODE=bot)
+# Web control panel (python src/main.py)
+fastapi>=0.110
+uvicorn>=0.29
+# Optional (only needed for TELEGRAM_MODE=bot / --bot)
 python-telegram-bot>=20.0
