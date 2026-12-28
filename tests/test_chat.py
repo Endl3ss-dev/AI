@@ -234,6 +234,33 @@ class GLMClientTest(unittest.TestCase):
             target="anonrubot",
         )
 
+    def test_empty_reply_retries_with_bigger_budget(self):
+        client = GLMClient("test-key", "https://openrouter.ai/api/v1", "z-ai/glm-5.3", max_response_tokens=500)
+        calls = []
+
+        class Msg:
+            def __init__(self, content):
+                self.content = content
+
+        class Choice:
+            def __init__(self, content):
+                self.message = Msg(content)
+
+        class Resp:
+            def __init__(self, content):
+                self.choices = [Choice(content)]
+
+        replies = iter(["", "привет"])
+
+        def create(**kwargs):
+            calls.append(kwargs["max_tokens"])
+            return Resp(next(replies))
+
+        client.client = type("C", (), {"chat": type("Ch", (), {"completions": type("Co", (), {"create": staticmethod(create)})})})()
+        out = client._complete([{"role": "user", "content": "hi"}], 500)
+        self.assertEqual(out, "привет")
+        self.assertEqual(calls, [500, 2048])
+
     def test_done_marker(self):
         self.assertEqual(self.ask(self.make("<<DONE>>")), DONE)
         self.assertEqual(self.ask(self.make("")), "")

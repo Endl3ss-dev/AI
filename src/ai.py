@@ -66,18 +66,22 @@ class GLMClient:
             },
         )
 
+    def _call(self, messages: List[dict], max_tokens: Optional[int]) -> str:
+        resp = self.client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=0.9,
+        )
+        return (resp.choices[0].message.content or "").strip()
+
     def _complete(self, messages: List[dict], max_tokens: Optional[int]) -> str:
         last_err: Optional[Exception] = None
+        content = ""
         for attempt in range(2):
             try:
-                resp = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    max_tokens=max_tokens,
-                    temperature=0.9,
-                )
-                content = resp.choices[0].message.content or ""
-                return content.strip()
+                content = self._call(messages, max_tokens)
+                break
             except (APITimeoutError, RateLimitError) as exc:
                 last_err = exc
                 logger.warning("GLM transient error (attempt %d): %s", attempt, exc)
@@ -85,7 +89,20 @@ class GLMClient:
             except APIError as exc:
                 logger.error("GLM API error: %s", exc)
                 raise
-        raise RuntimeError(f"GLM request failed after retries: {last_err}")
+        else:
+            raise RuntimeError(f"GLM request failed after retries: {last_err}")
+
+        # GLM-5.3 reasoning is always on and counts against max_tokens. If the
+        # visible reply came back empty, retry once with a larger budget.
+        if not content and max_tokens:
+            bigger = max(max_tokens * 4, 2048)
+            logger.warning(
+                "GLM вернул пустой ответ при max_tokens=%s, повтор с %s",
+                max_tokens,
+                bigger,
+            )
+            content = self._call(messages, bigger)
+        return content
 
     def respond(self, messages: List[dict]) -> str:
         """Generic chat completion, used by the Bot API mode."""
