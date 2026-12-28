@@ -2,306 +2,183 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
-  <title>Autopilot · Telegram AI</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%238b5cf6'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='18' fill='url(%23g)'/%3E%3Ctext x='32' y='42' font-size='24' font-family='Arial' font-weight='700' text-anchor='middle' fill='white'%3EAI%3C/text%3E%3C/svg%3E">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Autopilot</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="bg" aria-hidden="true"><span></span><span></span><span></span></div>
 
-  <!-- Icon sprite -->
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol>
-    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
-    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
-    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2.5v9"/><path d="M18.4 6.1a8.5 8.5 0 1 1-12.8 0"/></symbol>
-    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/></symbol>
-    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 17l-5-5 5-5"/><path d="M4 12h11a5 5 0 0 1 5 5v2"/></symbol>
-    <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></symbol>
-    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
-    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
-    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></symbol>
-    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.9 12.1L21 2M18 5l3 3M15 8l3 3"/></symbol>
-    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16l.7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
-    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
-    <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 14h.01M15 14h.01"/></symbol>
-    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></symbol>
-    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></symbol>
-    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
-    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
-  </svg>
+<header class="top">
+  <div class="brand">Autopilot <span class="muted">@<span id="target">anonrubot</span></span></div>
+  <div class="acc"><span class="dot" id="acc-dot"></span><span id="acc-text">Не подключён</span></div>
+</header>
 
-  <!-- Password gate (only when UI_PASSWORD is set) -->
-  <div class="lock" id="lock" hidden>
-    <form class="glass lock-card" id="lockForm" autocomplete="off">
-      <div class="logo logo-lg">AI</div>
-      <h2>Панель Autopilot</h2>
-      <p class="muted">Введи пароль UI из файла <code>.env</code> (UI_PASSWORD).</p>
-      <input type="password" id="lockInput" placeholder="Пароль" required>
-      <button class="btn primary block" type="submit">Войти</button>
-      <div class="lock-err" id="lockErr"></div>
+<nav class="tabs">
+  <button data-tab="chat" class="active">Диалог</button>
+  <button data-tab="account">Аккаунт</button>
+  <button data-tab="settings">Настройки</button>
+</nav>
+
+<main>
+
+  <!-- ===== Диалог ===== -->
+  <section id="tab-chat" class="tab active">
+    <div class="card head">
+      <div>
+        <h2 id="chat-title">Агент выключен</h2>
+        <p class="muted" id="chat-sub">Подключи аккаунт, потом нажми «Запустить».</p>
+      </div>
+      <div class="btns">
+        <button id="btn-toggle" class="primary">Запустить</button>
+        <button id="btn-new">Новый собеседник</button>
+        <button id="btn-reply">Ответить</button>
+      </div>
+    </div>
+
+    <div class="notice" id="missing" hidden></div>
+
+    <div class="card approval" id="approval" hidden>
+      <div class="label">Ответ ждёт подтверждения</div>
+      <textarea id="approval-text" rows="3"></textarea>
+      <div class="btns">
+        <button id="ap-ok" class="primary">Отправить</button>
+        <button id="ap-cancel">Отменить</button>
+      </div>
+    </div>
+
+    <div class="layout">
+      <div class="card chat">
+        <div class="messages" id="messages">
+          <p class="empty" id="empty">Пока нет сообщений.</p>
+        </div>
+        <form id="send-form" class="sendrow">
+          <input id="send-text" placeholder="Написать собеседнику вручную" autocomplete="off">
+          <button class="primary" type="submit">Отправить</button>
+        </form>
+      </div>
+
+      <aside class="card side">
+        <dl class="kv">
+          <dt>Собеседник</dt><dd id="kv-state">—</dd>
+          <dt>Интересы</dt><dd id="kv-interests">—</dd>
+          <dt>Ответов</dt><dd id="kv-replies">—</dd>
+          <dt>Модель</dt><dd id="kv-model">—</dd>
+        </dl>
+        <button id="btn-reset" class="link">Очистить историю диалога</button>
+        <div class="label">Журнал</div>
+        <ul class="log" id="log"></ul>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===== Аккаунт ===== -->
+  <section id="tab-account" class="tab">
+    <div class="card" id="acc-connected" hidden>
+      <h2>Аккаунт подключён</h2>
+      <p id="acc-me" class="muted"></p>
+      <div class="btns">
+        <button id="btn-logout" class="danger">Отключить аккаунт</button>
+      </div>
+    </div>
+
+    <div class="card" id="acc-step-creds">
+      <h2>1. Данные приложения Telegram</h2>
+      <p class="muted">Создай приложение на <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools и вставь данные сюда.</p>
+      <div class="form">
+        <label>API ID<input id="acc-api-id" inputmode="numeric" autocomplete="off"></label>
+        <label>API Hash<input id="acc-api-hash" type="password" autocomplete="off" placeholder="оставь пустым, если уже сохранён"></label>
+        <label>Телефон<input id="acc-phone" placeholder="+77001234567" autocomplete="off"></label>
+      </div>
+      <div class="btns">
+        <button id="btn-request-code" class="primary">Сохранить и получить код</button>
+      </div>
+    </div>
+
+    <div class="card" id="acc-step-code" hidden>
+      <h2>2. Код из Telegram</h2>
+      <p class="muted">Код пришёл в приложение Telegram на этот номер.</p>
+      <div class="form">
+        <label>Код<input id="acc-code" inputmode="numeric" autocomplete="one-time-code"></label>
+      </div>
+      <div class="btns">
+        <button id="btn-sign-in" class="primary">Войти</button>
+        <button id="btn-resend" class="link">Получить код ещё раз</button>
+      </div>
+    </div>
+
+    <div class="card" id="acc-step-2fa" hidden>
+      <h2>3. Пароль двухэтапной проверки</h2>
+      <p class="muted">Введи пароль, который ты задавал в Telegram (2FA).</p>
+      <div class="form">
+        <label>Пароль<input id="acc-password" type="password" autocomplete="off"></label>
+      </div>
+      <div class="btns">
+        <button id="btn-password" class="primary">Войти</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== Настройки ===== -->
+  <section id="tab-settings" class="tab">
+    <form id="settings-form">
+      <div class="card">
+        <h2>Аккаунт и модель</h2>
+        <div class="form">
+          <label>API ID<input name="telegram_api_id" data-type="str"></label>
+          <label>API Hash<input name="telegram_api_hash" data-type="str" data-secret type="password" placeholder="оставь пустым, если не меняешь"></label>
+          <label>Телефон<input name="telegram_phone" data-type="str"></label>
+          <label>Бот для чата<input name="target_bot_username" data-type="str" placeholder="anonrubot"></label>
+          <label>Ключ OpenRouter<input name="openai_api_key" data-type="str" data-secret type="password" placeholder="оставь пустым, если не меняешь"></label>
+          <label>Модель<input name="openai_model" data-type="str"></label>
+          <label>Адрес API<input name="openai_base_url" data-type="str"></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Поведение</h2>
+        <label class="check"><input type="checkbox" name="auto_reply" data-type="bool"> Отвечать автоматически</label>
+        <p class="muted small">Выключено — агент отвечает только по кнопке «Ответить».</p>
+        <label class="check"><input type="checkbox" name="manual_approval" data-type="bool"> Подтверждать каждый ответ</label>
+        <p class="muted small">Ответ сначала показывается здесь, его можно поправить или отменить.</p>
+      </div>
+
+      <div class="card">
+        <h2>Лимиты</h2>
+        <div class="form">
+          <label>Ответов агента в одном диалоге<input name="max_autonomous_replies" data-type="int" type="number" min="1" max="200"></label>
+          <label>Сообщений в памяти<input name="history_limit" data-type="int" type="number" min="4" max="200"></label>
+          <label>Макс. длина сообщения, символов<input name="chat_reply_max_chars" data-type="int" type="number" min="40" max="500"></label>
+          <label>Токены на ответ GLM<input name="max_response_tokens" data-type="int" type="number" min="100" max="4000"></label>
+        </div>
+        <p class="muted small">Если GLM часто не отвечает, увеличь токены до 1500–2000: у GLM-5.3 часть токенов уходит на скрытое рассуждение.</p>
+      </div>
+
+      <div class="card">
+        <h2>Цель общения</h2>
+        <label>Описание, как общаться<textarea name="goal" data-type="str" rows="3"></textarea></label>
+      </div>
+
+      <div class="btns">
+        <button class="primary" type="submit">Сохранить</button>
+        <span id="settings-msg" class="muted"></span>
+      </div>
     </form>
-  </div>
+  </section>
 
-  <div class="app" id="app" hidden>
-    <!-- Sidebar -->
-    <aside class="sidebar glass">
-      <div class="brand">
-        <div class="logo">AI</div>
-        <div>
-          <div class="brand-title">Autopilot</div>
-          <div class="brand-sub">GLM · OpenRouter</div>
-        </div>
-      </div>
+</main>
 
-      <nav class="nav">
-        <button class="nav-item active" data-view="chat"><svg><use href="#i-chat"/></svg><span>Диалог</span></button>
-        <button class="nav-item" data-view="account"><svg><use href="#i-user"/></svg><span>Аккаунт</span><i class="nav-badge" id="badgeAccount" hidden></i></button>
-        <button class="nav-item" data-view="settings"><svg><use href="#i-sliders"/></svg><span>Настройки</span></button>
-      </nav>
+<div class="toast" id="toast" hidden></div>
 
-      <div class="side-foot">
-        <div class="mini-acc" id="miniAcc">
-          <div class="avatar sm" id="miniAvatar">?</div>
-          <div class="mini-text">
-            <b id="miniName">Не подключён</b>
-            <small id="miniSub">Подключи аккаунт</small>
-          </div>
-        </div>
-        <div class="footnote">Агент действует от твоего имени. Соблюдай правила сервисов.</div>
-      </div>
-    </aside>
+<div class="login" id="login" hidden>
+  <form class="card login-card" id="login-form">
+    <h2>Вход в панель</h2>
+    <p class="muted">Введи пароль из <code>UI_PASSWORD</code> в файле .env.</p>
+    <input id="login-pw" type="password" autocomplete="current-password" placeholder="Пароль">
+    <p class="err" id="login-err" hidden></p>
+    <div class="btns"><button class="primary" type="submit">Войти</button></div>
+  </form>
+</div>
 
-    <main class="main">
-      <header class="topbar">
-        <div>
-          <h1 id="pageTitle">Диалог</h1>
-          <p id="pageSub">Агент пишет от твоего имени в анонимном чате</p>
-        </div>
-        <div class="pill" id="pill"><span class="pulse"></span><span id="pillText">Выключен</span></div>
-      </header>
-
-      <div class="banner glass" id="banner" hidden>
-        <div class="banner-text">
-          <svg><use href="#i-shield"/></svg>
-          <span id="bannerText"></span>
-        </div>
-        <button class="btn ghost sm" id="bannerBtn">Открыть</button>
-      </div>
-
-      <!-- ============ CHAT ============ -->
-      <section class="view active" id="view-chat">
-        <div class="chat-layout">
-          <div class="glass chat-card">
-            <div class="chat-head">
-              <div class="avatar" id="avatar">A</div>
-              <div class="chat-meta">
-                <div class="chat-title" id="chatTitle">@anonrubot</div>
-                <div class="chips">
-                  <span class="chip" id="chipState" data-state="idle">ожидание</span>
-                  <span class="chip interests" id="chipInterests" hidden></span>
-                </div>
-              </div>
-              <div class="chat-actions">
-                <button class="btn ghost sm" id="btnNew" title="Найти нового собеседника (/search или /next)">
-                  <svg><use href="#i-refresh"/></svg><span>Новый</span>
-                </button>
-                <button class="btn ghost sm" id="btnReply" title="Ответить на последнее сообщение собеседника">
-                  <svg><use href="#i-reply"/></svg><span>Ответить</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="messages" id="messages"></div>
-
-            <div class="typing" id="typing" hidden>
-              <span class="dots"><i></i><i></i><i></i></span>
-              <span id="typingText">печатает…</span>
-            </div>
-
-            <div class="approval" id="approval" hidden>
-              <div class="approval-head"><svg><use href="#i-sparkle"/></svg>GLM предлагает ответ. Проверь перед отправкой.</div>
-              <textarea id="approvalText" rows="2" maxlength="600"></textarea>
-              <div class="approval-actions">
-                <button class="btn ghost sm" id="btnCancel"><svg><use href="#i-x"/></svg>Отменить</button>
-                <button class="btn primary sm" id="btnApprove"><svg><use href="#i-send"/></svg>Отправить</button>
-              </div>
-            </div>
-
-            <form class="composer" id="composer">
-              <textarea id="composerText" rows="1" placeholder="Написать собеседнику вручную…" maxlength="2000"></textarea>
-              <button class="btn primary send" id="btnSend" type="submit" aria-label="Отправить">
-                <svg><use href="#i-send"/></svg>
-              </button>
-            </form>
-          </div>
-
-          <aside class="side">
-            <div class="glass power">
-              <button class="power-btn" id="btnPower" aria-label="Запустить или остановить агента">
-                <svg><use href="#i-power"/></svg>
-              </button>
-              <div class="power-title" id="powerTitle">Агент выключен</div>
-              <div class="power-sub" id="powerSub">Нажми, чтобы запустить</div>
-            </div>
-
-            <div class="glass stats">
-              <div class="ring">
-                <svg viewBox="0 0 120 120">
-                  <defs>
-                    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0" stop-color="#8b5cf6"/>
-                      <stop offset="1" stop-color="#22d3ee"/>
-                    </linearGradient>
-                  </defs>
-                  <circle class="track" cx="60" cy="60" r="52"/>
-                  <circle class="bar" id="ringBar" cx="60" cy="60" r="52"/>
-                </svg>
-                <div class="ring-val"><b id="ringNum">0</b><span id="ringMax">из 8</span></div>
-              </div>
-              <div class="stat-list">
-                <div><span>Ответов в диалоге</span><b id="statReplies">0</b></div>
-                <div><span>Диалогов за сессию</span><b id="statConvs">0</b></div>
-                <div><span>Работает</span><b id="statUptime">—</b></div>
-                <div><span>Модель</span><b id="statModel" class="ellipsis">—</b></div>
-              </div>
-            </div>
-
-            <div class="glass log-card">
-              <div class="log-head">
-                <span>Журнал</span>
-                <button class="link" id="btnClearLog" type="button">очистить</button>
-              </div>
-              <div class="log" id="log"></div>
-            </div>
-          </aside>
-        </div>
-      </section>
-
-      <!-- ============ ACCOUNT ============ -->
-      <section class="view" id="view-account">
-        <div class="account-layout">
-          <div class="glass steps">
-            <div class="step" data-step="1">
-              <span class="num">1</span>
-              <div><b>Ключи API</b><small>from my.telegram.org</small></div>
-            </div>
-            <div class="step" data-step="2">
-              <span class="num">2</span>
-              <div><b>Код входа</b><small>придёт в Telegram</small></div>
-            </div>
-            <div class="step" data-step="3">
-              <span class="num">3</span>
-              <div><b>Пароль 2FA</b><small>если включён</small></div>
-            </div>
-            <div class="steps-foot">
-              <p>Ключи хранятся только на твоём компьютере, в <code>data/</code>. Сессия Telegram — в <code>data/telegram_user.session</code>.</p>
-            </div>
-          </div>
-
-          <div class="glass wizard">
-            <!-- pane 1: credentials -->
-            <form class="pane" data-pane="1" id="credsForm" hidden>
-              <div class="pane-head">
-                <div class="pane-ico"><svg><use href="#i-key"/></svg></div>
-                <div>
-                  <h2>Подключи свой аккаунт</h2>
-                  <p class="muted">Открой <a href="https://my.telegram.org/apps" target="_blank" rel="noopener">my.telegram.org/apps</a>, войди номером и создай приложение (Development Tools). Скопируй API ID и API Hash.</p>
-                </div>
-              </div>
-              <div class="grid-2">
-                <label class="field"><span>API ID</span><input name="telegram_api_id" inputmode="numeric" placeholder="1234567" autocomplete="off"></label>
-                <label class="field"><span>API Hash</span><input name="telegram_api_hash" type="password" placeholder="32 символа" autocomplete="off"></label>
-              </div>
-              <label class="field"><span>Номер телефона</span><input name="telegram_phone" placeholder="+77001234567" autocomplete="tel"></label>
-              <div class="pane-actions">
-                <button class="btn primary" type="submit"><svg><use href="#i-arrow"/></svg>Сохранить и получить код</button>
-              </div>
-            </form>
-
-            <!-- pane 2: code -->
-            <form class="pane" data-pane="2" id="codeForm" hidden>
-              <div class="pane-head">
-                <div class="pane-ico"><svg><use href="#i-phone"/></svg></div>
-                <div>
-                  <h2>Код из Telegram</h2>
-                  <p class="muted" id="codeHint">Отправим код на номер <b id="codePhone"></b>. Он придёт в приложение Telegram.</p>
-                </div>
-              </div>
-              <div class="pane-actions column">
-                <label class="field" id="codeField" hidden>
-                  <span>Код</span>
-                  <input name="code" inputmode="numeric" maxlength="8" placeholder="12345" autocomplete="one-time-code" class="code-input">
-                </label>
-                <div class="row-actions">
-                  <button class="btn primary" type="submit" id="btnSignIn" hidden><svg><use href="#i-check"/></svg>Войти</button>
-                  <button class="btn primary" type="button" id="btnSendCode"><svg><use href="#i-send"/></svg>Отправить код</button>
-                  <button class="btn ghost" type="button" id="btnResend" hidden><svg><use href="#i-refresh"/></svg>Отправить снова</button>
-                </div>
-              </div>
-            </form>
-
-            <!-- pane 3: 2FA -->
-            <form class="pane" data-pane="3" id="pwForm" hidden>
-              <div class="pane-head">
-                <div class="pane-ico"><svg><use href="#i-shield"/></svg></div>
-                <div>
-                  <h2>Пароль двухфакторной защиты</h2>
-                  <p class="muted">У аккаунта включён облачный пароль. Введи его — он не сохраняется.</p>
-                </div>
-              </div>
-              <label class="field"><span>Пароль 2FA</span><input name="password" type="password" autocomplete="current-password"></label>
-              <div class="pane-actions">
-                <button class="btn primary" type="submit"><svg><use href="#i-check"/></svg>Подтвердить</button>
-              </div>
-            </form>
-
-            <!-- pane ok: connected -->
-            <div class="pane" data-pane="ok" id="okPane" hidden>
-              <div class="pane-head">
-                <div class="avatar xl" id="okAvatar">?</div>
-                <div>
-                  <h2 id="okName">—</h2>
-                  <p class="muted" id="okUser">—</p>
-                </div>
-              </div>
-              <div class="info-grid">
-                <div><span>Статус</span><b class="ok-text">Подключён</b></div>
-                <div><span>Телефон</span><b id="okPhone">—</b></div>
-                <div><span>ID</span><b id="okId">—</b></div>
-                <div><span>Сессия</span><b>data/telegram_user.session</b></div>
-              </div>
-              <div class="pane-actions">
-                <button class="btn ghost danger" id="btnLogout" type="button"><svg><use href="#i-logout"/></svg>Отключить аккаунт</button>
-              </div>
-            </div>
-
-            <div class="pane-loading" id="accLoading" hidden><span class="spinner"></span> Проверяю подключение…</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ============ SETTINGS ============ -->
-      <section class="view" id="view-settings">
-        <form class="settings" id="settingsForm" autocomplete="off"></form>
-        <div class="savebar glass" id="savebar">
-          <span id="dirtyHint">Все изменения сохранены</span>
-          <button class="btn primary" id="btnSave" type="submit" form="settingsForm"><svg><use href="#i-check"/></svg>Сохранить</button>
-        </div>
-      </section>
-    </main>
-
-    <!-- Mobile nav -->
-    <nav class="mobile-nav glass">
-      <button class="nav-item active" data-view="chat"><svg><use href="#i-chat"/></svg><span>Диалог</span></button>
-      <button class="nav-item" data-view="account"><svg><use href="#i-user"/></svg><span>Аккаунт</span></button>
-      <button class="nav-item" data-view="settings"><svg><use href="#i-sliders"/></svg><span>Настройки</span></button>
-    </nav>
-  </div>
-
-  <div class="toasts" id="toasts" aria-live="polite"></div>
-  <script src="app.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
