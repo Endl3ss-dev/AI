@@ -1,6 +1,7 @@
 # Core
 telethon>=1.34
-openai>=1.40
+# openai 2+/3+ switches to httpx2, which fails on some Windows networks; keep 1.x
+openai>=1.40,<2
 python-dotenv>=1.0
 # Web control panel (python src/main.py)
 fastapi>=0.110
