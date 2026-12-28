@@ -1,51 +1,45 @@
 """
 Entry point for the Telegram AI autopilot.
 
-Loads configuration, validates it, then runs either:
-  * TELEGRAM_MODE=user  -> user-mode autopilot (Telethon) talking to TARGET_BOT_USERNAME
-  * TELEGRAM_MODE=bot   -> Bot API bot answering via GLM
-
-Run with:  python src/main.py
+    python src/main.py          web UI (account login, settings, live chat)
+    python src/main.py --bot    Bot API mode (TELEGRAM_MODE=bot), console only
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import sys
+from pathlib import Path
 
-from config import load_config
-from logger import setup_logging
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-
-async def _run_user_mode(cfg, ai, memory) -> None:
-    """Run the Telethon autopilot and always disconnect on exit (same event loop)."""
-    from agent import Agent
-    from userbot import UserBot
-
-    bot = UserBot(cfg)
-    agent = Agent(cfg, bot, ai, memory)
-    try:
-        await agent.run()
-    finally:
-        try:
-            await bot.stop()
-        except Exception:
-            pass
+from config import load_config  # noqa: E402
+from logger import setup_logging  # noqa: E402
 
 
-def main() -> int:
-    cfg = load_config()
-    logger = setup_logging(cfg.log_path)
+def run_ui(cfg) -> int:
+    import uvicorn
 
-    errors = cfg.validate()
+    from runtime import Runtime
+    from web import create_app
+
+    runtime = Runtime()
+    app = create_app(runtime)
+    port = runtime.cfg.ui_port
+    print(f"\n  Telegram AI Autopilot  →  http://localhost:{port}\n", flush=True)
+    uvicorn.run(app, host=runtime.cfg.ui_host, port=port, log_level="warning", access_log=False)
+    return 0
+
+
+def run_bot_mode(cfg) -> int:
+    errors = [e for e in cfg.validate() if "TELEGRAM_BOT_TOKEN" in e or "OPENAI" in e]
     if errors:
-        logger.error("Configuration problems found:")
         for e in errors:
-            logger.error("  - %s", e)
-        logger.error("Fix these in your .env file (see README.md) and try again.")
+            print(f"config: {e}", file=sys.stderr)
         return 2
 
-    # Imports that depend on validated config / are heavy.
     from ai import GLMClient
+    from botmode import run_bot
     from memory import Memory
 
     memory = Memory(cfg.database_path, history_limit=cfg.history_limit)
@@ -58,26 +52,23 @@ def main() -> int:
         max_response_tokens=cfg.max_response_tokens,
         max_response_chars=cfg.max_response_chars,
     )
-
-    if cfg.is_user_mode:
-        from userbot import UserBot
-        from agent import Agent
-
-        logger.info("Starting in USER mode (target: @%s)", cfg.target_bot_username)
-        try:
-            asyncio.run(_run_user_mode(cfg, ai, memory))
-        except KeyboardInterrupt:
-            logger.info("Interrupted by user.")
-    else:
-        from botmode import run_bot
-
-        logger.info("Starting in BOT mode.")
-        try:
-            asyncio.run(run_bot(cfg, ai, memory))
-        except KeyboardInterrupt:
-            logger.info("Interrupted by user.")
-
+    try:
+        asyncio.run(run_bot(cfg, ai, memory))
+    except KeyboardInterrupt:
+        pass
     return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Telegram AI autopilot")
+    parser.add_argument("--bot", action="store_true", help="run the Bot API mode instead of the UI")
+    args = parser.parse_args(argv)
+
+    cfg = load_config()
+    setup_logging(cfg.log_path)
+    if args.bot:
+        return run_bot_mode(cfg)
+    return run_ui(cfg)
 
 
 if __name__ == "__main__":

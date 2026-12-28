@@ -44,13 +44,15 @@ class Memory:
             ).fetchone()
         return int(row[0]) if row else 0
 
-    def append(self, session: str, role: str, content: str) -> None:
+    def append(self, session: str, role: str, content: str) -> int:
+        """Store one message and return its sequence number within the session."""
         import time
 
         with self._lock, sqlite3.connect(self.db_path) as conn:
+            seq = self._next_seq(session)
             conn.execute(
                 "INSERT INTO messages (session, seq, role, content, ts) VALUES (?, ?, ?, ?, ?)",
-                (session, self._next_seq(session), role, content, time.time()),
+                (session, seq, role, content, time.time()),
             )
             conn.commit()
         # Trim older messages beyond the limit.
@@ -67,6 +69,16 @@ class Memory:
                 (session, session, self.history_limit),
             )
             conn.commit()
+        return seq
+
+    def rows(self, session: str) -> List[dict]:
+        """Full rows (seq, role, content, ts) for the UI, oldest -> newest."""
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT seq, role, content, ts FROM messages WHERE session = ? ORDER BY seq ASC",
+                (session,),
+            ).fetchall()
+        return [{"seq": r[0], "role": r[1], "text": r[2], "ts": r[3]} for r in rows]
 
     def history(self, session: str) -> List[Tuple[str, str]]:
         """Return list of (role, content) ordered oldest -> newest."""

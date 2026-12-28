@@ -1,308 +1,416 @@
 """
-Agent orchestration for user-mode Telegram autopilot.
+Agent for anonymous-chat bots (@anonrubot style), run from your own account.
 
-The agent connects the GLM brain to your Telegram account: it reads commands
-from your Saved Messages (the control channel), drives a conversation with the
-target bot, asks for your approval when MANUAL_APPROVAL is on, and reports
-back. Conversation history is persisted via :class:`Memory`.
+Chat state machine, driven by the bot's service texts and partner messages:
+
+    idle --/search--> searching --partner found--> connected
+                                                       |
+                       ended <--"собеседник закончил"--+
+                         |
+                         +--/search or /next--> searching ...
+
+Service texts (menus, hints, ads, buttons) are ignored for replies. Partner
+messages wake a single turn worker that writes the next message with GLM (or a
+deterministic quick answer), waits for approval if MANUAL_APPROVAL is on,
+types for a human-like delay, then sends. Everything is mirrored to the web UI
+through ``emit``; key events also go to Saved Messages.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+import random
+import time
+from typing import Callable, Optional
 
 from telethon import events
 
-from ai import GLMClient
+import chatrules as rules
+from ai import DONE, GLMClient
 from config import Config
 from memory import Memory
 from userbot import UserBot
 
 logger = logging.getLogger("tg_ai.agent")
 
-GO_WORDS = {"go", "да", "ok", "okay", "yes", "👍", "✅", "отправь", "send", "y"}
-STOP_WORDS = {"stop", "no", "нет", "❌", "отмена", "cancel", "n", "quit", "exit"}
-CANCEL_TOKEN = "__cancel__"
+CANCEL = object()  # sentinel: the pending proposal was dismissed
+
+# "Typing" simulation before each message, in seconds.
+TYPING_BASE = 1.2
+TYPING_PER_CHAR = 0.05
+TYPING_MAX = 6.0
+TYPING_JITTER = (0.3, 1.5)
+APPROVE_WORDS = {"go", "да", "ok", "okay", "yes", "y", "+", "отправь", "send", "👍", "✅"}
+CANCEL_WORDS = {"stop", "no", "нет", "n", "cancel", "отмена", "❌"}
+
+STATE_TITLES = {
+    "idle": "ожидание",
+    "searching": "поиск собеседника",
+    "connected": "в чате",
+    "ended": "собеседник ушёл",
+}
+
+HELP_TEXT = (
+    "Команды (пиши сюда, в Избранное):\n"
+    "/start — запустить агента\n"
+    "/stop — остановить агента\n"
+    "/search — найти собеседника (или /next, если уже в чате)\n"
+    "/reply — ответить на последнее сообщение\n"
+    "/reset — очистить историю текущего диалога\n"
+    "/help — справка\n\n"
+    "Пока висит предложение ответа: go — отправить, stop — отменить, "
+    "или пришли свой текст."
+)
 
 
 class Agent:
-    def __init__(self, cfg: Config, bot: UserBot, ai: GLMClient, memory: Memory) -> None:
+    def __init__(
+        self,
+        cfg: Config,
+        bot: UserBot,
+        ai: GLMClient,
+        memory: Memory,
+        emit: Callable[..., None],
+    ) -> None:
         self.cfg = cfg
         self.bot = bot
         self.ai = ai
         self.memory = memory
+        self.emit = emit
 
-        self.session = cfg.target_bot_username  # memory key
-        self.target = cfg.target_bot_username
+        self.active = False
+        self.chat_state = "idle"
+        self.conv_no = 0  # id of the current conversation (used as memory session)
+        self.conv_count = 0  # conversations seen since the agent was created
+        self.my_replies = 0  # autonomous replies in the current conversation
+        self.interests = ""
+        self.busy = ""  # "" | "thinking" | "typing"
+        self.started_at: Optional[float] = None
         self.me_id: Optional[int] = None
 
-        self.goal = ""
-        self.session_active = False
-        self.stop_requested = False
+        self._manual_request = False
+        self._turn_event = asyncio.Event()
+        self._approval: Optional[asyncio.Future] = None
+        self._pending_text = ""
+        self._echo: list = []  # our own notifications, echoed back to Saved Messages
+        self._handler = None
+        self._worker: Optional[asyncio.Task] = None
+        self._last_sent = 0.0
 
-        self.control_queue: asyncio.Queue = asyncio.Queue()
-        self.target_queue: asyncio.Queue = asyncio.Queue()
+    # ---- derived state -----------------------------------------------------
+    @property
+    def session(self) -> str:
+        return f"{self.cfg.target_bot_username}#{self.conv_no}"
 
-        self._approval_future: Optional[asyncio.Future] = None
-        self._pending_proposal: str = ""
-        self._echo_texts: list = []  # texts we sent to Saved Messages; used to ignore echoes
-        self._auto_pending = False
+    @property
+    def approval_pending(self) -> bool:
+        return self._approval is not None and not self._approval.done()
 
-    # ---- entry point ------------------------------------------------------
-    async def run(self) -> None:
-        await self.bot.start()
+    @property
+    def pending_text(self) -> str:
+        return self._pending_text if self.approval_pending else ""
+
+    # ---- lifecycle ---------------------------------------------------------
+    async def start(self) -> None:
         await self.bot.resolve_target()
+        if self.bot.me is None:
+            await self.bot.load_me()
         self.me_id = self.bot.me.id
-        self._register_handlers()
-        # Send welcome exactly once and remember its id so we ignore our own echo.
-        await self._notify(self._welcome())
+        if self._handler is None:
+            self._handler = self._on_new_message
+            self.bot.client.add_event_handler(self._handler, events.NewMessage())
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._turn_worker())
+        self.active = True
+        self.started_at = time.time()
+        self._log(f"Агент запущен. Бот: @{self.cfg.target_bot_username}")
+        if self.chat_state in ("idle", "ended"):
+            await self.new_partner()
 
-        while True:
-            text = await self.control_queue.get()
-            try:
-                await self._handle_control(text)
-            except Exception as exc:  # keep the loop alive
-                logger.exception("Control handler error: %s", exc)
-                await self._notify(f"⚠️ Ошибка обработки команды: {exc}")
+    async def stop(self) -> None:
+        self.active = False
+        self.started_at = None
+        self._dismiss_approval("агент остановлен")
+        if self._handler is not None:
+            self.bot.client.remove_event_handler(self._handler)
+            self._handler = None
+        self._log("Агент остановлен.")
 
-    # ---- message routing --------------------------------------------------
-    def _register_handlers(self) -> None:
-        @self.bot.client.on(events.NewMessage)
-        async def _on_message(event):
-            msg = event.message
-            text = (msg.message or "").strip()
-            if not text:
+    # ---- incoming ----------------------------------------------------------
+    async def _on_new_message(self, event) -> None:
+        msg = event.message
+        text = (msg.message or "").strip()
+        if not text:
+            return
+
+        if event.chat_id == self.me_id:  # Saved Messages: control channel
+            if text in self._echo:
+                self._echo.remove(text)
                 return
-            sender = await event.get_sender()
-            sender_id = sender.id if sender else None
-            chat_id = event.chat_id
+            await self._handle_control(text)
+            return
 
-            # Ignore our own notifications echoed back into Saved Messages.
-            if sender_id == self.me_id and text in self._echo_texts:
-                self._echo_texts.remove(text)
-                return
+        if not event.out and self.bot.is_target_sender(event.sender_id):
+            await self._on_bot_message(text, has_buttons=bool(msg.reply_markup))
 
-            if chat_id == self.me_id and self.bot.is_control_sender(sender_id):
-                await self.control_queue.put(text)
-            elif self.bot.is_target_sender(sender_id):
-                await self.target_queue.put(text)
-                if self.cfg.auto_reply and not self.session_active and not self._auto_pending:
-                    self._auto_pending = True
-                    asyncio.create_task(self._auto_reply_session())
-
-    # ---- control commands -------------------------------------------------
-    async def _handle_control(self, text: str) -> None:
-        t = text.strip()
-        low = t.lower()
-
-        # While waiting for approval, the next message decides it.
-        if self._approval_future is not None and not self._approval_future.done():
-            if t.startswith("/"):
-                if low in ("/stop", "/cancel", "/quit", "/exit"):
-                    self.stop_requested = True
-                    self._approval_future.set_result(CANCEL_TOKEN)
-                    await self._notify("🛑 Сессия остановлена.")
-                    return
-                # Other commands: discard the pending proposal, then handle cmd.
-                self._approval_future.set_result(CANCEL_TOKEN)
+    async def _on_bot_message(self, text: str, has_buttons: bool) -> None:
+        if rules.is_service(text, has_buttons):
+            interests = rules.parse_interests(text)
+            if interests:
+                self.interests = interests
+            event = rules.detect_event(text)
+            if event:
+                self._apply_event(event)
             else:
-                if low in GO_WORDS:
-                    self._approval_future.set_result(self._pending_proposal)
-                elif low in STOP_WORDS:
-                    self._approval_future.set_result(CANCEL_TOKEN)
+                logger.debug("Ignored service message: %s", text[:120])
+            return
+
+        # A real message from the partner.
+        if self.chat_state != "connected":
+            self._apply_event("connected")
+        seq = self.memory.append(self.session, "partner", text)
+        self.emit("chat", role="partner", text=text, seq=seq, conv=self.conv_no, ts=time.time())
+        self._dismiss_approval("собеседник написал новое сообщение")
+        if self.active:
+            self._turn_event.set()
+
+    def _apply_event(self, event: str) -> None:
+        if event == "searching":
+            self._dismiss_approval("идёт поиск")
+            self._set_chat("searching")
+            self.my_replies = 0
+        elif event == "connected":
+            if self.chat_state != "connected":
+                self.conv_no = int(time.time() * 1000)
+                self.conv_count += 1
+                self.my_replies = 0
+                self._set_chat("connected")
+                if self.interests:
+                    self._log(f"Собеседник найден. Общие интересы: {self.interests}")
                 else:
-                    self._approval_future.set_result(t)  # replacement text
-                return
+                    self._log("Собеседник найден.")
+        elif event == "ended":
+            self._dismiss_approval("собеседник ушёл")
+            self._manual_request = False
+            if self.chat_state != "ended":
+                self._set_chat("ended")
+                self._log("Собеседник ушёл из чата.", "warn")
+                if self.active:
+                    self._spawn(self._notify("😞 Собеседник ушёл. /search — найти нового."))
 
-        if t.startswith("/"):
-            parts = t.split(maxsplit=1)
-            cmd = parts[0].lower()
-            arg = parts[1] if len(parts) > 1 else ""
-            await self._command(cmd, arg)
-        else:
-            if self.session_active:
-                self.goal = f"{self.goal}\n(дополнительно: {t})"
-                await self._notify("📥 Доп. инструкция добавлена в цель.")
-            else:
-                self._start_session(t)
-
-    async def _command(self, cmd: str, arg: str) -> None:
-        if cmd == "/start":
-            goal = arg or self.goal or "Помоги с задачей у бота."
-            self._start_session(goal)
-        elif cmd == "/goal":
-            if arg:
-                self.goal = arg
-                await self._notify(f"🎯 Цель обновлена:\n{arg}")
-            else:
-                await self._notify("Укажи цель: /goal <текст>")
-        elif cmd == "/reset":
-            self.memory.clear(self.session)
-            await self._notify("🧹 Память сессии очищена.")
-        elif cmd == "/stop":
-            self.stop_requested = True
-            await self._notify("🛑 Остановка сессии запрошена.")
-        elif cmd == "/history":
-            await self._show_history()
-        elif cmd == "/help":
-            await self._notify(self._help())
-        else:
-            await self._notify(f"Неизвестная команда: {cmd}\n{self._help()}")
-
-    def _start_session(self, goal: str) -> None:
-        if self.session_active:
-            self.goal = goal
-            asyncio.create_task(
-                self._notify("🎯 Новая цель установлена для текущей сессии.")
-            )
-            return
-        self.goal = goal
-        self.stop_requested = False
-        asyncio.create_task(self._run_session(goal))
-
-    # ---- session loop -----------------------------------------------------
-    async def _auto_reply_session(self) -> None:
-        if self.session_active:
-            return
-        # Consume the triggering message as the bot's opening turn.
-        try:
-            initial = await asyncio.wait_for(self.target_queue.get(), timeout=5)
-        except asyncio.TimeoutError:
-            initial = None
-        finally:
-            self._auto_pending = False
-        await self._run_session(
-            "Ответь на входящее сообщение от бота уместно и по делу.", initial
-        )
-
-    async def _run_session(self, goal: str, initial: Optional[str] = None) -> None:
-        self.session_active = True
-        self.stop_requested = False
-        await self._notify(f"🚀 Сессия с @{self.target} начата.\nЦель: {goal}")
-        if initial:
-            self.memory.append(self.session, "bot", initial)
-
-        rounds = 0
-        while self.session_active and rounds < self.cfg.max_autonomous_replies:
-            ok = await self._step()
-            if not ok:
-                break
-            rounds += 1
-
-        hist = self.memory.render(self.session, self.target)
-        if hist.strip():
+    # ---- turn worker -------------------------------------------------------
+    async def _turn_worker(self) -> None:
+        while True:
+            await self._turn_event.wait()
+            self._turn_event.clear()
             try:
-                summary = await asyncio.to_thread(self.ai.summarize, hist, self.target)
+                await self._take_turn()
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
-                summary = f"(не удалось составить итог: {exc})"
-            await self._notify(
-                f"📝 Итог сессии (раундов: {rounds}):\n{summary}"
-            )
-        else:
-            await self._notify(f"📝 Сессия завершена (раундов: {rounds}).")
-        self.session_active = False
+                logger.exception("Turn failed: %s", exc)
+                self._log(f"Ошибка ответа: {exc}", "error")
+            finally:
+                self.busy = ""
 
-    async def _step(self) -> bool:
-        """One conversation turn. Returns False when the session should stop."""
-        if self.stop_requested:
-            return False
-        history = self.memory.render(self.session, self.target)
-        nxt = await asyncio.to_thread(self.ai.next_message, self.goal, history, self.target)
-        if nxt == "<<DONE>>":
-            await self._notify("🏁 GLM считает цель достигнутой.")
-            return False
-        if not nxt:
-            await self._notify(
-                "⚠️ GLM вернул пустой ответ (часть токенов ушла на рассуждения). "
-                "Попробуй увеличить MAX_RESPONSE_TOKENS или повтори /start."
+    async def _take_turn(self) -> None:
+        manual = self._manual_request
+        self._manual_request = False
+        if not self.active or self.chat_state != "connected":
+            return
+        if not self.cfg.auto_reply and not manual:
+            return  # wait for an explicit "reply" from the user
+
+        if self.my_replies >= self.cfg.max_autonomous_replies:
+            msg = (
+                f"Лимит ответов в этом диалоге ({self.cfg.max_autonomous_replies}) достигнут. "
+                "Ответь вручную или начни новый диалог."
             )
-            return False
+            self._log(msg, "warn")
+            await self._notify(f"⏸ {msg}")
+            return
+
+        text = rules.quick_reply(self._last_partner_text())
+        if text is None:
+            text = await self._generate()
+        if not text:
+            return
 
         if self.cfg.manual_approval:
-            decision = await self._request_approval(nxt)
+            decision = await self._ask_approval(text)
             if decision is None:
-                await self._notify("⛔ Отправка отменена.")
+                self._log("Ответ отменён.")
+                return
+            text = decision
+
+        await self._deliver(text, humanize=True, counts=True)
+
+    async def _generate(self) -> Optional[str]:
+        self.busy = "thinking"
+        history = [(r["role"], r["text"]) for r in self.memory.rows(self.session)]
+        text = await asyncio.to_thread(
+            self.ai.chat_reply,
+            history=history,
+            goal=self.cfg.goal,
+            interests=self.interests,
+            max_chars=self.cfg.chat_reply_max_chars,
+            target=self.cfg.target_bot_username,
+        )
+        if text == DONE:
+            self._log("GLM решил не отвечать (<<DONE>>).")
+            return None
+        if not text:
+            self._log(
+                "GLM вернул пустой ответ: часть токенов ушла на рассуждения. "
+                "Увеличь MAX_RESPONSE_TOKENS в настройках.",
+                "warn",
+            )
+            return None
+        return text
+
+    def _last_partner_text(self) -> str:
+        for row in reversed(self.memory.rows(self.session)):
+            if row["role"] == "partner":
+                return row["text"]
+        return ""
+
+    # ---- approval ----------------------------------------------------------
+    async def _ask_approval(self, text: str) -> Optional[str]:
+        loop = asyncio.get_running_loop()
+        self._approval = loop.create_future()
+        self._pending_text = text
+        self.emit("log", level="info", text="Жду подтверждения ответа.", ts=time.time())
+        await self._notify(
+            f"🤖 Предлагаю ответить:\n\n{text}\n\n"
+            "go — отправить, stop — отменить, или пришли свой текст."
+        )
+        try:
+            decision = await self._approval
+        finally:
+            self._approval = None
+            self._pending_text = ""
+        return None if decision is CANCEL else decision
+
+    def resolve_approval(self, action: str, text: Optional[str] = None) -> None:
+        if not self.approval_pending:
+            raise RuntimeError("Сейчас нет ответа, который нужно подтвердить.")
+        if action == "approve":
+            replacement = (text or "").strip()
+            self._approval.set_result(replacement or self._pending_text)
+        else:
+            self._approval.set_result(CANCEL)
+
+    def _dismiss_approval(self, reason: str) -> None:
+        if self.approval_pending:
+            self._approval.set_result(CANCEL)
+            self._log(f"Предложение отменено: {reason}.")
+
+    # ---- sending -----------------------------------------------------------
+    async def _deliver(self, text: str, *, humanize: bool, counts: bool) -> bool:
+        if humanize:
+            if self.chat_state != "connected":
+                self._log("Собеседника уже нет. Сообщение не отправлено.", "warn")
                 return False
-            nxt = decision
+            entity = await self.bot.resolve_target()
+            delay = min(TYPING_MAX, TYPING_BASE + len(text) * TYPING_PER_CHAR)
+            delay += random.uniform(*TYPING_JITTER)
+            since_last = time.monotonic() - self._last_sent
+            delay = max(delay, self.cfg.telegram_send_interval_seconds - since_last)
+            self.busy = "typing"
+            try:
+                async with self.bot.client.action(entity, "typing"):
+                    await asyncio.sleep(max(0.0, delay))
+            finally:
+                self.busy = ""
+            if self.chat_state != "connected":
+                self._log("Собеседник ушёл, пока я печатал. Сообщение не отправлено.", "warn")
+                return False
 
-        await self.bot.send_to(self.bot.target_entity, nxt)
-        self.memory.append(self.session, "user", nxt)
-        await asyncio.sleep(self.cfg.telegram_send_interval_seconds)
-
-        reply = await self._wait_for_bot_reply()
-        if reply is None:
-            await self._notify("⏱ Бот не ответил вовремя — сессия завершена.")
-            return False
-        self.memory.append(self.session, "bot", reply)
+        await self.bot.send_to(text)
+        self._last_sent = time.monotonic()
+        seq = self.memory.append(self.session, "me", text)
+        if counts:
+            self.my_replies += 1
+        self.emit("chat", role="me", text=text, seq=seq, conv=self.conv_no, ts=time.time())
         return True
 
-    async def _request_approval(self, text: str) -> Optional[str]:
-        loop = asyncio.get_event_loop()
-        self._approval_future = loop.create_future()
-        self._pending_proposal = text
-        proposal = (
-            f"🤖 Предлагаю отправить @{self.target}:\n\n{text}\n\n"
-            "Напиши 'go' — отправить, 'stop' — отменить, "
-            "или пришли свой текст (он заменит предложенный)."
-        )
-        await self._notify(proposal)
-        try:
-            decision = await self._approval_future
-        finally:
-            self._approval_future = None
-            self._pending_proposal = ""
-        if decision == CANCEL_TOKEN:
-            return None
-        return decision
+    async def new_partner(self) -> None:
+        cmd = "/next" if self.chat_state == "connected" else "/search"
+        self._dismiss_approval("ищем нового собеседника")
+        await self.bot.send_to(cmd)
+        self._set_chat("searching")
+        self._log(f"Отправил {cmd}.")
 
-    async def _wait_for_bot_reply(self) -> Optional[str]:
-        try:
-            return await asyncio.wait_for(
-                self.target_queue.get(), timeout=self.cfg.bot_reply_timeout_seconds
-            )
-        except asyncio.TimeoutError:
-            return None
+    async def send_manual(self, text: str) -> None:
+        body = (text or "").strip()
+        if not body:
+            raise RuntimeError("Пустое сообщение.")
+        await self._deliver(body, humanize=False, counts=False)
+        self._log("Отправлено вручную.")
 
-    # ---- helpers ----------------------------------------------------------
-    async def _notify(self, text: str):
-        """Send a notification to Saved Messages and remember it for echo filtering."""
-        self._echo_texts.append(text)
-        if len(self._echo_texts) > 100:
-            self._echo_texts.pop(0)
-        return await self.bot.send_to_me(text)
+    def request_reply(self) -> None:
+        if not self.active:
+            raise RuntimeError("Агент не запущен.")
+        if self.chat_state != "connected":
+            raise RuntimeError("Сейчас нет активного собеседника.")
+        self._manual_request = True
+        self._turn_event.set()
 
-    async def _show_history(self) -> None:
-        hist = self.memory.render(self.session, self.target)
-        if not hist.strip():
-            await self._notify("История пуста.")
+    def reset_conversation(self) -> None:
+        self.memory.clear(self.session)
+        self._log("История текущего диалога очищена.")
+
+    # ---- Saved Messages control ----------------------------------------------
+    async def _handle_control(self, text: str) -> None:
+        low = text.strip().lower()
+        if self.approval_pending:
+            if low in APPROVE_WORDS:
+                self.resolve_approval("approve")
+            elif low in CANCEL_WORDS:
+                self.resolve_approval("cancel")
+            else:
+                self.resolve_approval("approve", text)
             return
-        await self._notify(f"📜 История (@{self.target}):\n{hist}")
+        try:
+            if low == "/start":
+                await self.start()
+            elif low == "/stop":
+                await self.stop()
+            elif low in ("/search", "/next"):
+                await self.new_partner()
+            elif low == "/reply":
+                self.request_reply()
+            elif low == "/reset":
+                self.reset_conversation()
+            else:
+                await self._notify(HELP_TEXT)
+        except Exception as exc:
+            await self._notify(f"⚠️ {exc}")
 
-    def _welcome(self) -> str:
-        mode = "ручное подтверждение" if self.cfg.manual_approval else "авто-отправка"
-        return (
-            "🤖 Telegram AI autopilot запущен.\n"
-            f"Цель: @{self.target}\n"
-            f"Режим отправки: {mode}\n"
-            f"Макс. автономных раундов: {self.cfg.max_autonomous_replies}\n\n"
-            "Команды (пиши сюда, в Избранное):\n"
-            "/start <цель> — начать сессию с ботом\n"
-            "/goal <текст> — сменить цель\n"
-            "/stop — остановить сессию\n"
-            "/reset — очистить память\n"
-            "/history — показать историю\n"
-            "/help — справка\n\n"
-            "Просто напиши цель текстом — начнётся сессия."
-        )
+    # ---- helpers -----------------------------------------------------------
+    def _set_chat(self, state: str) -> None:
+        if state == self.chat_state:
+            return
+        self.chat_state = state
+        self.emit("state", chat_state=state, conv=self.conv_no)
 
-    def _help(self) -> str:
-        return (
-            "Команды:\n"
-            "/start <цель> — начать сессию\n"
-            "/goal <текст> — сменить цель\n"
-            "/stop — остановить сессию\n"
-            "/reset — очистить память диалога\n"
-            "/history — показать историю\n"
-            "/help — справка"
-        )
+    def _log(self, text: str, level: str = "info") -> None:
+        if level == "warn":
+            logger.warning(text)
+        elif level == "error":
+            logger.error(text)
+        else:
+            logger.info(text)
+        self.emit("log", level=level, text=text, ts=time.time())
+
+    async def _notify(self, text: str) -> None:
+        self._echo.append(text)
+        if len(self._echo) > 50:
+            self._echo.pop(0)
+        try:
+            await self.bot.send_to_me(text)
+        except Exception as exc:
+            logger.warning("Could not notify Saved Messages: %s", exc)
+
+    def _spawn(self, coro) -> None:
+        asyncio.create_task(coro)

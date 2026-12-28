@@ -21,6 +21,11 @@ except ImportError:  # pragma: no cover - dotenv is a hard dependency
     load_dotenv = None
 
 
+DEFAULT_GOAL = (
+    "Ты общаешься в анонимном чате с незнакомцем. Знакомься, поддерживай живой "
+    "разговор, будь дружелюбным и естественным."
+)
+
 _MD_LINK = re.compile(r"^\[(?P<text>.*?)\]\((?P<url>.*?)\)$", re.DOTALL)
 
 
@@ -84,6 +89,7 @@ class Config:
     telegram_phone: str = ""
     target_bot_username: str = ""
     approved_user_ids: List[str] = field(default_factory=list)
+    goal: str = DEFAULT_GOAL
 
     # AI
     openai_api_key: str = ""
@@ -99,6 +105,7 @@ class Config:
     history_limit: int = 30
     max_response_tokens: int = 500
     max_response_chars: int = 1800
+    chat_reply_max_chars: int = 160
     request_timeout_seconds: int = 45
     api_max_retries: int = 2
     telegram_send_interval_seconds: float = 1.0
@@ -108,6 +115,11 @@ class Config:
     database_path: str = "data/memory.sqlite3"
     log_path: str = "logs/app.log"
     session_path: str = "data/telegram_user.session"
+
+    # Web UI
+    ui_host: str = "0.0.0.0"
+    ui_port: int = 8000
+    ui_password: str = ""
 
     @property
     def is_user_mode(self) -> bool:
@@ -168,6 +180,7 @@ def load_config(env_file: Optional[str] = None) -> Config:
         telegram_phone=get("TELEGRAM_PHONE"),
         target_bot_username=get("TARGET_BOT_USERNAME").lstrip("@"),
         approved_user_ids=_as_list(os.getenv("APPROVED_TELEGRAM_USER_IDS", "")),
+        goal=get("AGENT_GOAL", DEFAULT_GOAL) or DEFAULT_GOAL,
         openai_api_key=get("OPENAI_API_KEY"),
         openai_model=get("OPENAI_MODEL", "z-ai/glm-5.3"),
         openai_base_url=get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1"),
@@ -177,6 +190,7 @@ def load_config(env_file: Optional[str] = None) -> Config:
         history_limit=_as_int(os.getenv("HISTORY_LIMIT"), 30),
         max_response_tokens=_as_int(os.getenv("MAX_RESPONSE_TOKENS"), 500),
         max_response_chars=_as_int(os.getenv("MAX_RESPONSE_CHARS"), 1800),
+        chat_reply_max_chars=_as_int(os.getenv("CHAT_REPLY_MAX_CHARS"), 160),
         request_timeout_seconds=_as_int(os.getenv("REQUEST_TIMEOUT_SECONDS"), 45),
         api_max_retries=_as_int(os.getenv("API_MAX_RETRIES"), 2),
         telegram_send_interval_seconds=_as_int(
@@ -188,5 +202,8 @@ def load_config(env_file: Optional[str] = None) -> Config:
         database_path=get("DATABASE_PATH", "data/memory.sqlite3"),
         log_path=get("LOG_PATH", "logs/app.log"),
         session_path=get("SESSION_PATH", "data/telegram_user.session"),
+        ui_host=get("UI_HOST", "0.0.0.0") or "0.0.0.0",
+        ui_port=_as_int(os.getenv("UI_PORT"), 8000),
+        ui_password=get("UI_PASSWORD"),
     )
     return cfg

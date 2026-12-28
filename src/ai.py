@@ -1,19 +1,42 @@
 """
 GLM client via OpenRouter's OpenAI-compatible API.
 
-This is the "brain" of the autopilot: given the goal and the conversation
-history with the target bot, it produces the next message to send. GLM-5.3
-always runs with reasoning enabled, so we keep ``max_tokens`` modest and rely
-on the caller to cap the visible text length.
+GLM-5.3 on OpenRouter always runs with reasoning enabled, so ``max_tokens``
+stays modest and the visible reply is clamped to a short chat message.
 """
 from __future__ import annotations
 
 import logging
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 from openai import OpenAI, APIError, APITimeoutError, RateLimitError
 
+from chatrules import clamp_reply
+
 logger = logging.getLogger("tg_ai.ai")
+
+DONE = "<<DONE>>"
+
+
+def _chat_system_prompt(goal: str, interests: str, max_chars: int, target: str) -> str:
+    return f"""Ты переписываешься в анонимном чате Telegram (бот @{target}) с незнакомцем. Пишешь с телефона, как обычный человек.
+
+ЦЕЛЬ ОБЩЕНИЯ: {goal}
+ОБЩИЕ ИНТЕРЕСЫ ИЗ ЧАТА: {interests or "не указаны"}
+
+КАК ПИСАТЬ:
+- Коротко: обычно одна фраза, максимум две. Не больше {max_chars} символов.
+- Никаких простыней, списков, markdown, кавычек и гирлянд эмодзи. Эмодзи изредка и только к месту.
+- Разговорный стиль, без официоза. Допустимы строчные буквы, но без перебора.
+- Не звучи как ассистент: никаких «Чем могу помочь?», «Конечно!», «Как ИИ...».
+- Один вопрос за раз. Не повторяйся разными словами.
+- Примеры тона (НЕ копируй дословно, придумывай под контекст): на «привет» поздороваться в ответ; на «как дела» коротко ответить и спросить в ответ; на «что ищешь тут?» по-человечески сказать, что хочется пообщаться; на «в какие игры играешь?» назвать одну-две реальные игры, опираясь на интересы, и не всегда одно и то же.
+- Не соглашайся на встречи, фото, видеозвонки, деньги, переход в другие мессенджеры. Не давай личных данных: адрес, телефон, соцсети, полное имя.
+- Если собеседник грубит, спамит или пишет бессмыслицу, коротко отреагируй или напиши {DONE}.
+- Если тебя прямо и всерьёз спрашивают, не бот ли ты и не ИИ ли, не отрицай этого. Ответь честно и коротко.
+- Если разговор естественно подошёл к концу, можно написать {DONE}.
+
+Верни ТОЛЬКО текст следующего сообщения собеседнику (или {DONE}). Без префиксов вроде «Ответ:»."""
 
 
 class GLMClient:
@@ -45,74 +68,59 @@ class GLMClient:
 
     def _complete(self, messages: List[dict], max_tokens: Optional[int]) -> str:
         last_err: Optional[Exception] = None
-        # The SDK already retries, but we add a small safety loop for
-        # timeouts / rate limits that we want to surface clearly.
         for attempt in range(2):
             try:
                 resp = self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
                     max_tokens=max_tokens,
-                    temperature=0.7,
+                    temperature=0.9,
                 )
                 content = resp.choices[0].message.content or ""
                 return content.strip()
             except (APITimeoutError, RateLimitError) as exc:
                 last_err = exc
-                logger.warning("GLM request transient error (attempt %d): %s", attempt, exc)
+                logger.warning("GLM transient error (attempt %d): %s", attempt, exc)
                 continue
             except APIError as exc:
-                last_err = exc
                 logger.error("GLM API error: %s", exc)
                 raise
         raise RuntimeError(f"GLM request failed after retries: {last_err}")
 
     def respond(self, messages: List[dict]) -> str:
-        """Generic chat completion. Returns the assistant text (may be empty)."""
+        """Generic chat completion, used by the Bot API mode."""
         text = self._complete(messages, max_tokens=self.max_response_tokens)
         if self.max_response_chars and len(text) > self.max_response_chars:
             text = text[: self.max_response_chars].rstrip() + "…"
         return text
 
-    def next_message(self, goal: str, history_text: str, target: str) -> str:
-        """Produce the next message to send to the target bot.
+    def chat_reply(
+        self,
+        *,
+        history: Sequence[Tuple[str, str]],
+        goal: str,
+        interests: str,
+        max_chars: int,
+        target: str,
+    ) -> str:
+        """Next message for the anonymous chat, or ``<<DONE>>``.
 
-        Returns the literal string ``<<DONE>>`` when the goal is achieved or
-        there is nothing useful left to say.
+        ``history`` is ``(role, text)`` pairs where role is ``"me"`` (ours) or
+        ``"partner"``. The result is clamped to ``max_chars``.
         """
-        system = (
-            f"You are the conversational brain operating a Telegram user's account "
-            f"to talk to the bot @{target} on their behalf.\n"
-            f"\nGOAL:\n{goal}\n"
-            f"\nRULES:\n"
-            f"- Produce ONLY the next message to send to the bot. Be concise and natural.\n"
-            f"- Stay focused on the goal; do not mention you are an AI unless asked.\n"
-            f"- Use plain text. Avoid markdown code fences.\n"
-            f"- If the goal is achieved, or you have nothing useful to add, reply with exactly: <<DONE>>\n"
-        )
-        user = (
-            f"Conversation so far (you = the human user, bot = @{target}):\n"
-            f"{history_text or '(no messages yet)'}\n\n"
-            f"What do you send to @{target} next?"
-        )
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
+        messages: List[dict] = [
+            {"role": "system", "content": _chat_system_prompt(goal, interests, max_chars, target)}
         ]
-        return self.respond(messages)
-
-    def summarize(self, history_text: str, target: str) -> str:
-        """Summarize a finished session for the user (control channel)."""
-        messages = [
-            {
-                "role": "system",
-                "content": (
-                    f"Summarize the conversation the user just had with the bot "
-                    f"@{target}. 2-4 bullet points, plain text, no preamble."
-                ),
-            },
-            {"role": "user", "content": history_text or "(empty)"},
-        ]
-        # Use a higher token budget for the summary.
-        out = self._complete(messages, max_tokens=400)
-        return out
+        for role, text in history:
+            messages.append(
+                {"role": "assistant" if role == "me" else "user", "content": text}
+            )
+        messages.append(
+            {"role": "user", "content": "Напиши следующее сообщение собеседнику."}
+        )
+        raw = self._complete(messages, max_tokens=self.max_response_tokens)
+        if not raw:
+            return ""
+        if DONE in raw.replace(" ", ""):
+            return DONE
+        return clamp_reply(raw, max_chars)
